@@ -1,0 +1,21 @@
+name: Windows build
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with Visual Studio
+        run: |
+          cmake -S . -B out -A x64
+          cmake --build out --config Release
+      - name: Test
+        run: python tests/test_codec.py out/Release/vrac.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VRAC-Studio-windows-x64
+          path: |
+            out/Release/VracStudio.exe
+            out/Release/vrac.exe
