@@ -3,9 +3,16 @@
 Compresses PCM WAV audio to any ratio you choose, or losslessly, and turns it back into WAV.
 **VRAC Studio** is a native Windows 11 app. **vrac** is the same codec for the command line.
 
-![VRAC Studio](docs/images/finished.png)
+## Download
 
-**[User guide](docs/USER_GUIDE.md)** · Windows programs: [`bin/VracStudio.exe`](bin/VracStudio.exe), [`bin/vrac.exe`](bin/vrac.exe)
+- **[Download VRAC Studio for Windows 11](https://github.com/willpaulsmith-maker/Audio-Compression-Codec/raw/main/bin/VracStudio.exe)** (VracStudio.exe, 1.3 MB, no installer)
+- **[Download the user guide](https://github.com/willpaulsmith-maker/Audio-Compression-Codec/raw/main/docs/VRAC-User-Guide.pdf)** (PDF, 4 pages)
+- [Download the command-line version](https://github.com/willpaulsmith-maker/Audio-Compression-Codec/raw/main/bin/vrac.exe) (vrac.exe)
+
+Windows may say "Windows protected your PC" the first time, because the app is not signed. Choose **More info**, then **Run anyway**.
+You can also [read the guide online](docs/USER_GUIDE.md).
+
+![VRAC Studio](docs/images/finished.png)
 
 ## What is here
 
@@ -14,6 +21,7 @@ Compresses PCM WAV audio to any ratio you choose, or losslessly, and turns it ba
 | `engine/vrac.c` | The whole codec in one C99 file with no dependencies |
 | `app/` | The Windows app: C++17, Win32 and GDI+, no frameworks |
 | `tests/` | Codec tests, with reference files that every build must decode identically |
+| `docs/` | User guide. After editing `USER_GUIDE.md`, run `docs/make_pdf.py` to rebuild the PDF |
 | `bin/` | Ready-built 64-bit Windows programs |
 
 ## Build
