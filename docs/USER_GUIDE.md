@@ -1,6 +1,6 @@
 # VRAC user guide
 
-VRAC Studio shrinks WAV recordings to any size you choose and turns them back into WAV.
+VRAC Studio shrinks audio files to any size you choose and turns them back into WAV.
 It runs on 64-bit Windows 11 and needs no installer.
 
 ## Install and start
@@ -12,11 +12,11 @@ To remove the app, delete the file. Your last settings stay in the registry unde
 
 ## Compress and decompress
 
-One list handles both jobs: WAV files are compressed and VRAC files are turned back into WAV.
+One list handles both jobs: audio files are compressed and VRAC files are turned back into WAV.
 
 ![Files ready to process](images/ready.png)
 
-1. Drag files or whole folders onto the window, or choose **Add files**. A folder adds every WAV inside it.
+1. Drag files or whole folders onto the window, or choose **Add files**. A folder adds every audio file inside it.
 2. Next to **Compress by**, pick Ratio, Bit rate, Quality or Lossless, then set the amount. The line underneath says what to expect.
 3. Results are saved beside each original. To save them elsewhere, choose **Choose folder**.
 4. Choose the blue button at the bottom right. It becomes **Cancel** while files are running.
@@ -24,6 +24,19 @@ One list handles both jobs: WAV files are compressed and VRAC files are turned b
 Your originals are never changed. If a file with the same name already exists, the new one gets a number, such as `Song (2).vrac`. **Run again** replaces only the results made in this session.
 
 Right-click a finished file to show it in its folder or run it again.
+
+## Files you can add
+
+| Type | Extensions | Good to know |
+|---|---|---|
+| Uncompressed | .wav, .aif, .aiff | Up to 32-bit and 768 kHz |
+| Lossless | .flac, .m4a (Apple Lossless) | Every sample is kept, including 24-bit |
+| Already compressed | .mp3, .m4a, .aac, .mp4, .opus, .ogg, .wma | Compressing again loses a little more quality |
+
+- Files must be mono or stereo. Surround files are refused.
+- The ratio is measured against the uncompressed sound, not against the file you added. An MP3 at 128 kbit/s is already about 11:1, so a ratio of 11 won't make it smaller.
+- Keep MP3, AAC and Opus files as they are unless you need VRAC. Going through a second lossy format never improves them.
+- Decompressing always gives a WAV, whatever the file started as. Song titles, artwork and other tags are not carried over.
 
 ## Listen and compare
 
@@ -57,7 +70,7 @@ Start with a ratio of 11 for everyday listening, and use Lossless for anything y
 
 ## Command line
 
-`vrac.exe`, also in the `bin` folder, does the same work for scripts and batch files.
+`vrac.exe`, also in the `bin` folder, does the same work for scripts and batch files. It reads WAV and raw PCM only.
 
 | Command | What it does |
 |---|---|
@@ -75,12 +88,16 @@ Unlike the app, the command line overwrites the output file if it already exists
 
 | Message or problem | What to do |
 |---|---|
-| A file was skipped | Only mono or stereo PCM WAV files and VRAC files can be added. Convert MP3, FLAC or surround files to stereo WAV first. |
+| A file was skipped | Its type is not supported. See Files you can add. |
+| Surround sound is not supported | Convert the file to stereo first. |
+| Windows media components are not installed | Windows N editions need the free Media Feature Pack for AAC, Apple Lossless and WMA. Add it in Settings, under Optional features. |
+| The file is damaged or incomplete | The audio file itself is faulty. Copy or download it again. |
 | Lossless mode needs integer PCM | The WAV uses 32-bit floating point. Use Ratio, Bit rate or Quality, or convert it to 24-bit. |
-| File is damaged or truncated | The VRAC file was altered or only partly copied. Copy it again from the source. |
+| Checksum mismatch, or file is truncated | The VRAC file was altered or only partly copied. Copy it again from the source. |
 | Out of memory | Lossy compression needs about 90 MB of memory per minute of CD audio, and more at higher sample rates. Split very long recordings. |
 | No sound in Listen and compare | Check that Windows has a working sound output, then reopen the window. |
 
 - Other players cannot open VRAC files. Decompress to WAV to use the audio elsewhere, and keep a copy of the app with your archive.
 - There is no partial recovery from a damaged VRAC file. Keep backups of anything important.
-- Lossy files drop WAV tags and markers. Lossless files keep them.
+- AAC files can gain about 0.02 seconds of silence at the start, so albums that run without gaps may show a small one.
+- WAV tags and markers are kept in lossless mode and dropped in lossy mode.

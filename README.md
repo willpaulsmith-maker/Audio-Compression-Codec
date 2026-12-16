@@ -1,12 +1,13 @@
 # VRAC Studio and the VRAC codec
 
-Compresses PCM WAV audio to any ratio you choose, or losslessly, and turns it back into WAV.
-**VRAC Studio** is a native Windows 11 app. **vrac** is the same codec for the command line.
+Compresses audio to any ratio you choose, or losslessly, and turns it back into WAV.
+**VRAC Studio** is a native Windows 11 app that takes WAV, FLAC, MP3, AAC, Apple Lossless, Opus, Ogg Vorbis,
+AIFF and WMA files. **vrac** is the same codec for the command line, for WAV and raw PCM.
 
 ## Download
 
-- **[Download VRAC Studio for Windows 11](https://github.com/willpaulsmith-maker/Audio-Compression-Codec/raw/main/bin/VracStudio.exe)** (VracStudio.exe, 1.3 MB, no installer)
-- **[Download the user guide](https://github.com/willpaulsmith-maker/Audio-Compression-Codec/raw/main/docs/VRAC-User-Guide.pdf)** (PDF, 4 pages)
+- **[Download VRAC Studio for Windows 11](https://github.com/willpaulsmith-maker/Audio-Compression-Codec/raw/main/bin/VracStudio.exe)** (VracStudio.exe, 1.7 MB, no installer)
+- **[Download the user guide](https://github.com/willpaulsmith-maker/Audio-Compression-Codec/raw/main/docs/VRAC-User-Guide.pdf)** (PDF, 5 pages)
 - [Download the command-line version](https://github.com/willpaulsmith-maker/Audio-Compression-Codec/raw/main/bin/vrac.exe) (vrac.exe)
 
 Windows may say "Windows protected your PC" the first time, because the app is not signed. Choose **More info**, then **Run anyway**.
@@ -20,7 +21,8 @@ You can also [read the guide online](docs/USER_GUIDE.md).
 |---|---|
 | `engine/vrac.c` | The whole codec in one C99 file with no dependencies |
 | `app/` | The Windows app: C++17, Win32 and GDI+, no frameworks |
-| `tests/` | Codec tests, with reference files that every build must decode identically |
+| `third_party/` | Decoders for other formats, unmodified. Licences are in `THIRD-PARTY-NOTICES.txt` |
+| `tests/` | Codec and format tests, with reference files that every build must decode identically |
 | `docs/` | User guide. After editing `USER_GUIDE.md`, run `docs/make_pdf.py` to rebuild the PDF |
 | `bin/` | Ready-built 64-bit Windows programs |
 
@@ -31,6 +33,7 @@ Visual Studio 2022 with the C++ workload: open the folder, pick **x64-Release** 
     cmake -S . -B out -A x64
     cmake --build out --config Release
     python tests/test_codec.py out/Release/vrac.exe
+    python tests/test_formats.py out/Release/VracStudio.exe
 
 The programs in `bin/` were cross-compiled from Linux with `./build-mingw.sh`.
 
@@ -38,7 +41,8 @@ The programs in `bin/` were cross-compiled from Linux with `./build-mingw.sh`.
 encoder's floating-point arithmetic exactly, or files will not decode.
 
 The app starts itself as a hidden child process for each file. That makes cancelling instant and
-keeps a codec failure from taking the window down.
+keeps a codec failure from taking the window down. Other formats are decoded the same way, to a temporary WAV.
+FLAC, MP3, Opus, Vorbis and AIFF use the bundled decoders. AAC, Apple Lossless and WMA use Windows' own.
 
 ## How it works
 
