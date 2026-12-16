@@ -27,7 +27,7 @@
 using std::wstring; using std::vector; using std::min; using std::max;
 
 struct Source {                              // delivers 32-bit left-justified integers, or floats for lossy formats
-    const char* kind = "Audio"; bool lossy = false, flt = false; int rate = 0, ch = 0, bits = 16; uint64_t frames = 0; bool exact = true;   // frames is only an estimate if !exact
+    const char* kind = "Audio"; bool lossy = false, flt = false; int rate = 0, ch = 0, bits = 16; uint64_t frames = 0; bool exact = true; unsigned long tag = 0;   // frames is only an estimate if !exact
     virtual ~Source() {}
     virtual int64_t read(int32_t* i, float* f, int n) = 0;                                    // frames read, 0 at the end, <0 on error
 };
@@ -68,8 +68,8 @@ struct Mf : Source {
         if (!start || !type || !make || FAILED(start(MF_VERSION, MFSTARTUP_LITE))) { missing = true; return false; } if (FAILED(make(p.c_str(), 0, &r))) return false;
         const DWORD S = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM; r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE); if (FAILED(r->SetStreamSelection(S, TRUE))) return false;
         IMFMediaType* n = 0; GUID g{}; UINT32 nb = 0; if (FAILED(r->GetNativeMediaType(S, 0, &n))) return false; n->GetGUID(MF_MT_SUBTYPE, &g); n->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &nb); n->Release();
-        auto is = [&](DWORD tag) { return g.Data1 == tag; }; lossy = true;
-        if (is(0x1610) || is(0xFF) || is(0x1600)) kind = "AAC"; else if (is(0x6C61) || is(0x63616C61)) { kind = "ALAC"; lossy = false; } else if (is(0xF1AC)) { kind = "FLAC"; lossy = false; } else if (is(0x161) || is(0x162)) kind = "WMA"; else if (is(0x163)) { kind = "WMA"; lossy = false; } else if (is(0x55)) kind = "MP3"; else if (is(0x704F)) kind = "Opus"; else if (is(1) || is(3)) { kind = "PCM"; lossy = false; }
+        auto is = [&](DWORD tag) { return g.Data1 == tag; }; lossy = true; tag = g.Data1;
+        if (is(0x1610) || is(0xFF) || is(0x1600)) kind = "AAC"; else if (is(0x6C61) || is(0x63616C61) || is(0x616C6163)) { kind = "ALAC"; lossy = false; } else if (is(0xF1AC)) { kind = "FLAC"; lossy = false; } else if (is(0x161) || is(0x162)) kind = "WMA"; else if (is(0x163)) { kind = "WMA"; lossy = false; } else if (is(0x55)) kind = "MP3"; else if (is(0x704F)) kind = "Opus"; else if (is(1) || is(3)) { kind = "PCM"; lossy = false; }
         bool ok = false; for (int k = 0; k < 2 && !ok; k++) { IMFMediaType* t = 0; if (FAILED(type(&t))) return false; t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio); t->SetGUID(MF_MT_SUBTYPE, (k == 0) == lossy ? MFAudioFormat_Float : MFAudioFormat_PCM); ok = SUCCEEDED(r->SetCurrentMediaType(S, 0, t)) && current(); t->Release(); }
         if (!ok) return false; flt = isFlt; bits = lossy ? 16 : isFlt ? 24 : outBits(nb > 16 ? (int)nb : B * 8);
         PROPVARIANT v; PropVariantInit(&v); if (SUCCEEDED(r->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &v)) && v.vt == VT_UI8) frames = (uint64_t)((double)v.uhVal.QuadPart * rate / 1e7 + .5); exact = false; return true; }
@@ -109,5 +109,5 @@ static int convert(Source& s, const wchar_t* out) {
 }
 int importMain(int argc, wchar_t** argv) {
     if (argc < 2) return 1; CoInitializeEx(0, COINIT_MULTITHREADED); const char* err; auto s = openSource(argv[1], err); if (!s) return fail(err); int r = 0;
-    if (!lstrcmpW(argv[0], L"--probe")) printf("@s %s %d %d %d %d %.0f\n", s->kind, (int)s->lossy, s->rate, s->ch, s->bits, (double)s->frames); else if (argc > 2) r = convert(*s, argv[2]); fflush(stdout); fflush(stderr); return r;
+    if (!lstrcmpW(argv[0], L"--probe")) printf("@s %s %d %d %d %d %.0f %lx\n", s->kind, (int)s->lossy, s->rate, s->ch, s->bits, (double)s->frames, s->tag); else if (argc > 2) r = convert(*s, argv[2]); fflush(stdout); fflush(stderr); return r;
 }

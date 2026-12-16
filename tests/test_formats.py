@@ -16,9 +16,9 @@ def left(raw, ch): return array.array("h", raw)[::ch]
 
 def snr(ref, out):
     """signal-to-error ratio in dB at the best alignment within 3000 samples"""
-    seg = ref[20000:22000]; best = None
+    seg = ref[29000:31000]; best = None        # includes a drum hit, so the alignment is unambiguous
     for lag in range(-3000, 3001):
-        e = sum(abs(a - b) for a, b in zip(seg[::8], out[20000 + lag:22000 + lag:8]))
+        e = sum(abs(a - b) for a, b in zip(seg[::8], out[29000 + lag:31000 + lag:8]))
         if best is None or e < best[0]: best = (e, lag)
     lag = best[1]; a = ref[10000:50000]; b = out[10000 + lag:50000 + lag]
     import math
