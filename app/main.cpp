@@ -21,9 +21,9 @@ extern "C" int vracMain(int argc, char** argv);
 
 HINSTANCE gInst;
 enum { IdAdd = 100, IdRemove, IdClear, IdListen, IdMode0, IdMode1, IdMode2, IdMode3, IdSlider, IdValue, IdBrowse, IdSame, IdStart, IdList, IdShow, IdRetry };
-enum { WmProgress = WM_APP + 1, WmDone };
+enum { WmProgress = WM_APP + 1, WmDone, WmProbed };
 enum Mode { Ratio, BitRate, Quality, Lossless };
-enum State { Waiting, Running, Done, Failed, Cancelled };
+enum State { Waiting, Running, Done, Failed, Cancelled, Probing };
 
 struct Item { int id; wstring path, out; AudioInfo info; State st = Waiting; double frac = 0; EngineResult res; };
 struct Settings { int mode = Ratio; double val[3] = { 11, 128, -6 }; wstring folder; };
@@ -72,10 +72,10 @@ static wstring quote(const wstring& a) {            // Windows command-line quot
     for (wchar_t c : a) { if (c == L'\\') { bs++; continue; } if (c == L'"') r.append(bs * 2 + 1, L'\\'); else r.append(bs, L'\\'); bs = 0; r += c; }
     r.append(bs * 2, L'\\'); return r + L"\"";
 }
-EngineResult runEngine(const vector<wstring>& args, ProgressFn fn, void* ctx, HANDLE cancelEvent) {
+static EngineResult runChild(const wchar_t* mode, const vector<wstring>& args, ProgressFn fn, void* ctx, HANDLE cancelEvent) {
     static std::mutex lock; static HANDLE job = [] { HANDLE j = CreateJobObjectW(0, 0); JOBOBJECT_EXTENDED_LIMIT_INFORMATION l{}; l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         SetInformationJobObject(j, JobObjectExtendedLimitInformation, &l, sizeof l); return j; }();
-    EngineResult r; wchar_t self[4096]; GetModuleFileNameW(0, self, 4096); wstring cmd = quote(self) + L" --engine --progress"; for (auto& a : args) cmd += L" " + quote(a);
+    EngineResult r; wchar_t self[4096]; GetModuleFileNameW(0, self, 4096); wstring cmd = quote(self) + L" " + mode; for (auto& a : args) cmd += L" " + quote(a);
     HANDLE rd = 0, wr = 0; PROCESS_INFORMATION pi{}; 
     {   // one at a time, so no other child inherits this pipe's write end
         std::lock_guard<std::mutex> g(lock); SECURITY_ATTRIBUTES sa{ sizeof sa, 0, TRUE };
@@ -93,12 +93,17 @@ EngineResult runEngine(const vector<wstring>& args, ProgressFn fn, void* ctx, HA
         while ((e = buf.find('\n')) != std::string::npos) { std::string ln = buf.substr(0, e); buf.erase(0, e + 1); if (!ln.empty() && ln.back() == '\r') ln.pop_back();
             if (ln.compare(0, 3, "@p ") == 0) { if (fn) fn(ctx, atof(ln.c_str() + 3)); }
             else if (ln.compare(0, 3, "@r ") == 0) { char m[16]{}; sscanf(ln.c_str() + 3, "%15s %lf %lf %lf", m, &r.in, &r.out, &r.noise); r.lossless = !strcmp(m, "lossless"); }
+            else if (ln.compare(0, 3, "@s ") == 0) { char k[16]{}; int lossy = 0; double fr = 0; AudioInfo& a = r.info; if (sscanf(ln.c_str() + 3, "%15s %d %d %d %d %lf", k, &lossy, &a.rate, &a.ch, &a.bits, &fr) == 6) { a.kind = utf16(k); a.lossy = lossy != 0; a.foreign = a.ok = true; a.frames = (uint64_t)fr; a.pcmBytes = a.frames * a.ch * a.bits / 8; } }
             else if (ln.compare(0, 6, "vrac: ") == 0) err = ln.substr(6); } }
     WaitForSingleObject(pi.hProcess, INFINITE); DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code); SetEvent(finished); watch.join();
     CloseHandle(finished); CloseHandle(pi.hProcess); CloseHandle(rd); r.ok = code == 0;
     if (!r.ok) { r.error = err.empty() ? L"The codec stopped unexpectedly" : utf16(err); r.error[0] = (wchar_t)towupper(r.error[0]); }
     return r;
 }
+
+EngineResult runEngine(const vector<wstring>& a, ProgressFn fn, void* ctx, HANDLE c) { return runChild(L"--engine --progress", a, fn, ctx, c); }
+EngineResult runImport(const wstring& src, const wstring& wav, ProgressFn fn, void* ctx, HANDLE c) { return runChild(L"--import", { src, wav }, fn, ctx, c); }
+wstring tempFile() { wchar_t d[MAX_PATH + 1], f[MAX_PATH + 1]; GetTempPathW(MAX_PATH, d); return GetTempFileNameW(d, L"vra", 0, f) ? f : L""; }
 
 // ---------------------------------------------------------------- settings
 static const double LO[3] = { 1.5, 16, -20 }, HI[3] = { 100, 500, 10 };
@@ -122,20 +127,23 @@ static Item* byId(int id) { for (auto& i : A.items) if (i->id == id) return i.ge
 static int indexOf(const Item* it) { for (size_t i = 0; i < A.items.size(); i++) if (A.items[i].get() == it) return (int)i; return -1; }
 static Item* focused() { int i = ListView_GetNextItem(A.list, -1, LVNI_SELECTED); return i < 0 ? 0 : A.items[i].get(); }
 static int count(State s) { int n = 0; for (auto& i : A.items) n += i->st == s; return n; }
-static wstring formatText(const AudioInfo& a) { return fmt(L"%s kHz, %d-bit%s%s", num(a.rate / 1000.0).c_str(), a.bits, a.flt ? L" float" : L"", a.ch == 1 ? L", mono" : L""); }
+static int sourceRate(const AudioInfo& a) { return (int)(a.fileBytes * 8 / max(a.seconds(), .01) / 1000 + .5); }
+static wstring formatText(const AudioInfo& a) { if (!a.ok) return L""; if (a.lossy) return a.kind + fmt(L", %d kbit/s", sourceRate(a)); if (a.foreign) return a.kind + fmt(L", %s kHz, %d-bit", num(a.rate / 1000.0).c_str(), a.bits); return fmt(L"%s kHz, %d-bit%s%s", num(a.rate / 1000.0).c_str(), a.bits, a.flt ? L" float" : L"", a.ch == 1 ? L", mono" : L""); }
 static wstring statusText(const Item& i) {
-    switch (i.st) { case Waiting: return i.info.isVrac ? L"Ready to decompress" : L"Ready to compress"; case Running: return fmt(L"%.0f%%", i.frac * 100); case Cancelled: return L"Cancelled"; case Failed: return i.res.error;
+    switch (i.st) { case Waiting: return i.info.isVrac ? L"Ready to decompress" : L"Ready to compress"; case Probing: return L"Reading file"; case Running: return fmt(L"%.0f%%", i.frac * 100); case Cancelled: return L"Cancelled"; case Failed: return i.res.error;
     default: return i.info.isVrac ? L"Decompressed" : i.res.lossless ? L"Done, lossless" : L"Done"; } }
 static double resultBytes(const Item& i) { return i.st != Done ? 0 : i.info.isVrac ? (double)i.info.pcmBytes : i.res.out; }
 static double ratioOf(const Item& i) { return i.info.isVrac ? (double)i.info.pcmBytes / max<double>(1, (double)i.info.fileBytes) : i.st == Done && i.res.out > 0 ? i.res.in / i.res.out : 0; }
 static wstring cell(const Item& i, int c) {
-    switch (c) { case 0: return baseName(i.path); case 1: return formatText(i.info); case 2: return timeText(i.info.seconds()); case 3: return sizeText((double)i.info.fileBytes);
+    switch (c) { case 0: return baseName(i.path); case 1: return formatText(i.info); case 2: return i.info.ok ? timeText(i.info.seconds()) : L""; case 3: return sizeText((double)i.info.fileBytes);
     case 4: return i.st == Done ? sizeText(resultBytes(i)) : L""; case 5: { double r = ratioOf(i); return r > 0 ? fmt(L"%.1f:1", r) : L""; } default: return statusText(i); } }
 static wstring descText() {
-    const AudioInfo* a = 0; for (auto& i : A.items) if (!i->info.isVrac) { a = &i->info; if (i->st == Waiting) break; }
-    double pcm = a ? (double)a->rate * a->ch * a->bits / 1000 : 1411.2; wstring what = a ? formatText(*a) : L"CD audio"; double v = A.s.mode < 3 ? A.s.val[A.s.mode] : 0;
-    auto hint = [](double k) { return k >= 160 ? L"Noise should stay well below audibility on most music." : k >= 96 ? L"A good everyday setting." : k >= 48 ? L"Careful listeners may notice a difference on some music." : L"Very small files. Expect an audible loss of quality."; };
+    const AudioInfo* a = 0; for (auto& i : A.items) if (!i->info.isVrac && i->info.ok) { a = &i->info; if (i->st == Waiting) break; }
+    if (Item* f = focused()) if (!f->info.isVrac && f->info.ok) a = &f->info;
+    double pcm = a ? (double)a->rate * a->ch * a->bits / 1000 : 1411.2; wstring what = !a ? L"CD audio" : a->lossy ? a->kind + L" audio" : formatText(*a); double v = A.s.mode < 3 ? A.s.val[A.s.mode] : 0;
+    auto hint = [&](double k) -> const wchar_t* { if (a && a->lossy) return L"The source is already compressed, so this loses a little more quality."; return k >= 160 ? L"Noise should stay well below audibility on most music." : k >= 96 ? L"A good everyday setting." : k >= 48 ? L"Careful listeners may notice a difference on some music." : L"Very small files. Expect an audible loss of quality."; };
     if (A.s.mode < 3 && !A.valueOk) return fmt(L"Enter a number from %s to %s.", num(LO[A.s.mode]).c_str(), num(HI[A.s.mode]).c_str());
+    if (A.s.mode == Lossless && a && a->lossy) return L"Keeps the " + a->kind + L" sound exactly, but the result will be much larger than the " + a->kind + L" file.";
     if (A.s.mode == Ratio) { double k = pcm / v, eq = k * 2 / (a ? a->ch : 2); wstring s = fmt(L"About %.0f kbit/s for %s. ", k, what.c_str()); return v <= 4 ? s + L"If lossless coding reaches this ratio, you get a lossless file." : s + hint(eq); }
     if (A.s.mode == BitRate) return fmt(L"About %.1f:1 for %s. ", pcm / v, what.c_str()) + hint(v * 2 / (a ? a->ch : 2));
     if (A.s.mode == Quality) return fmt(v < 0 ? L"Keeps coding noise %.0f dB below the level the ear model expects you to hear." : v > 0 ? L"Lets coding noise rise %.0f dB above the level the ear model expects you to hear." : L"Keeps coding noise right at the level the ear model expects you to hear.", fabs(v)) + L" File size varies with the music.";
@@ -143,13 +151,13 @@ static wstring descText() {
 }
 static wstring footText() {
     if (!A.notice.empty()) return A.notice;
-    if (A.running) return fmt(L"%d of %d finished", (int)A.items.size() - count(Waiting) - count(Running), (int)A.items.size());
+    if (A.running) return fmt(L"%d of %d finished", (int)A.items.size() - count(Waiting) - count(Running) - count(Probing), (int)A.items.size());
     Item* f = focused();
     if (f && f->st == Done && !f->info.isVrac) { wstring s = fmt(L"%s: %.0f kbit/s", baseName(f->out).c_str(), f->res.out * 8 / max(f->info.seconds(), 1e-3) / 1000);
         if (!f->res.lossless) s += fmt(L", noise %.0f dB %s the estimated audible level", fabs(f->res.noise), f->res.noise <= 0 ? L"below" : L"above"); return s; }
     if (f && f->st == Done) return L"Saved as " + f->out;
     if (f && f->st == Failed) return f->res.error;
-    double in = 0, est = 0; int n = 0; for (auto& i : A.items) if (i->st == Waiting && !i->info.isVrac) { n++; in += (double)i->info.pcmBytes; est += A.s.mode == Ratio ? i->info.pcmBytes / A.s.val[0] : i->info.seconds() * A.s.val[1] * 125; }
+    double in = 0, est = 0; int n = 0; for (auto& i : A.items) if (i->st == Waiting && !i->info.isVrac) { n++; in += (double)i->info.fileBytes; est += A.s.mode == Ratio ? i->info.pcmBytes / A.s.val[0] : i->info.seconds() * A.s.val[1] * 125; }
     if (n && A.s.mode <= BitRate && A.valueOk) return fmt(L"%s will become about %s", sizeText(in).c_str(), sizeText(est).c_str());
     return L"";
 }
@@ -170,7 +178,7 @@ static void layout() {
     for (HWND h : { A.slider, A.value }) ShowWindow(h, lin ? SW_SHOWNA : SW_HIDE);
     A.desc = lin ? RECT{ x, cy + bh + u.px(4), right, cy + bh + u.px(26) } : RECT{ x, cy + u.px(6), right, cy + bh };
     cy += bh + u.px(40); int bw = u.px(110), bs = u.px(150); put(A.same, right - bs, cy, bs, bh); put(A.browse, right - bs - g - bw, cy, bw, bh); A.outText = { x, cy, right - bs - bw - 2 * g, cy + bh };
-    RECT lr; GetClientRect(A.list, &lr); int w[7] = { 0, u.px(150), u.px(64), u.px(82), u.px(82), u.px(66), u.px(170) }; int rest = lr.right; for (int i = 1; i < 7; i++) rest -= w[i]; w[0] = max(rest, u.px(140));
+    RECT lr; GetClientRect(A.list, &lr); int w[7] = { 0, u.px(172), u.px(64), u.px(78), u.px(78), u.px(66), u.px(164) }; int rest = lr.right; for (int i = 1; i < 7; i++) rest -= w[i]; w[0] = max(rest, u.px(140));
     for (int i = 0; i < 7; i++) ListView_SetColumnWidth(A.list, i, w[i]);
     InvalidateRect(A.h, 0, FALSE);
 }
@@ -179,7 +187,7 @@ static void paint(HDC out) {
     const UINT L1 = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
     roundRect(dc, A.listCard, u.px(7), T.card, T.line); roundRect(dc, A.setCard, u.px(7), T.card, T.line);
     if (A.items.empty()) { RECT r = A.listCard; int m = (r.top + r.bottom) / 2; RECT a{ r.left, m - u.px(30), r.right, m }, b{ r.left, m + u.px(4), r.right, m + u.px(28) };
-        text(dc, u.title, T.text, a, L"Drop audio files here", DT_CENTER | L1); text(dc, u.body, T.dim, b, L"WAV files are compressed. VRAC files are turned back into WAV.", DT_CENTER | L1); }
+        text(dc, u.title, T.text, a, L"Drop audio files here", DT_CENTER | L1); text(dc, u.body, T.dim, b, L"WAV, FLAC, MP3, AAC, Opus and more are compressed. VRAC files are turned back into WAV.", DT_CENTER | L1); }
     text(dc, u.bold, T.text, A.modeLabel, L"Compress by", L1);
     if (A.s.mode != Lossless) { static const wchar_t* un[] = { L": 1", L"kbit/s", L"dB" }; bool foc = GetFocus() == A.value; roundRect(dc, A.valueBox, u.px(4), T.ctl, !A.valueOk ? T.bad : foc ? T.accent : T.ctlLine); text(dc, u.body, T.text, A.unit, un[A.s.mode], L1); }
     text(dc, u.body, A.valueOk || A.s.mode == Lossless ? T.dim : T.bad, A.desc, descText(), L1);
@@ -209,29 +217,35 @@ static LRESULT CALLBACK listProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, D
 
 // ---------------------------------------------------------------- state changes
 static void refresh() {
-    bool any = !A.items.empty(); Item* f = focused(); int wait = count(Waiting), again = count(Done) + count(Failed) + count(Cancelled);
+    bool any = !A.items.empty(); Item* f = focused(); int wait = count(Waiting), again = 0; for (auto& i : A.items) again += i->info.ok && (i->st == Done || i->st == Failed || i->st == Cancelled);
     ShowWindow(A.list, any ? SW_SHOWNA : SW_HIDE); EnableWindow(A.remove, f != 0 && f->st != Running); EnableWindow(A.clear, any && !A.running); EnableWindow(A.listen, f && f->st == Done);
     for (HWND h : A.mode) EnableWindow(h, !A.running); for (HWND h : { A.slider, A.value, A.browse }) EnableWindow(h, !A.running); EnableWindow(A.same, !A.running && !A.s.folder.empty());
     for (int i = 0; i < 4; i++) selectButton(A.mode[i], i == A.s.mode);
     int nc = 0, nd = 0; for (auto& i : A.items) if (i->st == Waiting) (i->info.isVrac ? nd : nc)++;
     wstring s = A.running ? L"Cancel" : wait ? (nc && nd ? fmt(L"Process %d files", wait) : fmt(wait == 1 ? L"%s 1 file" : L"%s %d files", nd ? L"Decompress" : L"Compress", wait)) : again ? L"Run again" : L"Compress";
     wchar_t old[64]; GetWindowTextW(A.start, old, 64); if (s != old) SetWindowTextW(A.start, s.c_str());
-    EnableWindow(A.start, A.running || (any && (A.valueOk || A.s.mode == Lossless))); InvalidateRect(A.start, 0, FALSE); InvalidateRect(A.h, 0, FALSE);
+    EnableWindow(A.start, A.running || (wait + again && (A.valueOk || A.s.mode == Lossless))); InvalidateRect(A.start, 0, FALSE); InvalidateRect(A.h, 0, FALSE);
 }
 static void updateRow(const Item* it) { int i = indexOf(it); if (i < 0) return; for (int c = 0; c < 7; c++) { wstring s = cell(*it, c); ListView_SetItemText(A.list, i, c, &s[0]); } ListView_RedrawItems(A.list, i, i); }
 static void setMode(int m) { A.s.mode = m; A.valueOk = true; A.setting = true; if (m < 3) { SendMessageW(A.slider, TBM_SETPOS, TRUE, toSlider(m, A.s.val[m])); SetWindowTextW(A.value, num(A.s.val[m]).c_str()); } A.setting = false; layout(); refresh(); }
 
+static bool audioExt(const wstring& x) { static const wchar_t* e[] = { L".wav", L".wave", L".flac", L".mp3", L".m4a", L".aac", L".opus", L".ogg", L".oga", L".aif", L".aiff", L".aifc", L".wma" }; for (auto* k : e) if (x == k) return true; return false; }
+static void probe(vector<std::pair<int, wstring>> v) {      // reads formats and lengths without holding up the window
+    std::thread([v] { for (auto& p : v) { auto* r = new EngineResult(runChild(L"--probe", { p.second }, 0, 0, 0)); if (r->ok && !r->info.ok) { r->ok = false; r->error = L"This file could not be read"; } PostMessageW(A.h, WmProbed, p.first, (LPARAM)r); } }).detach();
+}
 static void addFiles(const vector<wstring>& in) {
+    vector<std::pair<int, wstring>> later;
     vector<wstring> v; int skipped = 0, dup = 0, unsupported = 0; A.notice.clear();
     for (auto& p : in) { DWORD a = GetFileAttributesW(p.c_str()); if (a == INVALID_FILE_ATTRIBUTES) { skipped++; continue; }
-        if (a & FILE_ATTRIBUTE_DIRECTORY) { std::error_code ec; vector<wstring> sub; for (std::filesystem::recursive_directory_iterator i(p, std::filesystem::directory_options::skip_permission_denied, ec), e; !ec && i != e; i.increment(ec)) { wstring q = i->path().wstring(), x = ext(q); std::error_code e2; if (i->is_regular_file(e2) && (x == L".wav" || x == L".wave")) sub.push_back(q); } std::sort(sub.begin(), sub.end()); v.insert(v.end(), sub.begin(), sub.end()); }
+        if (a & FILE_ATTRIBUTE_DIRECTORY) { std::error_code ec; vector<wstring> sub; for (std::filesystem::recursive_directory_iterator i(p, std::filesystem::directory_options::skip_permission_denied, ec), e; !ec && i != e; i.increment(ec)) { wstring q = i->path().wstring(), x = ext(q); std::error_code e2; if (i->is_regular_file(e2) && audioExt(x)) sub.push_back(q); } std::sort(sub.begin(), sub.end()); v.insert(v.end(), sub.begin(), sub.end()); }
         else v.push_back(p); }
-    for (auto& p : v) { bool d = false; for (auto& i : A.items) d |= !lstrcmpiW(i->path.c_str(), p.c_str()); if (d) { dup++; continue; } AudioInfo a = readInfo(p); if (!a.ok) { unsupported++; continue; }
-        auto it = std::make_unique<Item>(); it->id = A.nextId++; it->path = p; it->info = a; LVITEMW li{}; li.mask = LVIF_TEXT; li.iItem = (int)A.items.size(); li.pszText = (LPWSTR)L""; A.items.push_back(std::move(it)); ListView_InsertItem(A.list, &li); updateRow(A.items.back().get()); }
+    for (auto& p : v) { bool d = false; for (auto& i : A.items) d |= !lstrcmpiW(i->path.c_str(), p.c_str()); if (d) { dup++; continue; } AudioInfo a = readInfo(p); bool look = !a.ok && (audioExt(ext(p)) || ext(p) == L".mp4"); if (!a.ok && !look) { unsupported++; continue; }
+        auto it = std::make_unique<Item>(); it->id = A.nextId++; it->path = p; it->info = a; if (look) { it->info = {}; it->info.fileBytes = a.fileBytes; it->st = Probing; later.push_back({ it->id, p }); } LVITEMW li{}; li.mask = LVIF_TEXT; li.iItem = (int)A.items.size(); li.pszText = (LPWSTR)L""; A.items.push_back(std::move(it)); ListView_InsertItem(A.list, &li); updateRow(A.items.back().get()); }
+    if (!later.empty()) probe(later);
     if (!A.items.empty() && !focused()) ListView_SetItemState(A.list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-    if (unsupported + skipped) A.notice = fmt(unsupported + skipped == 1 ? L"%d file was skipped. Only mono or stereo PCM WAV files and VRAC files can be added." : L"%d files were skipped. Only mono or stereo PCM WAV files and VRAC files can be added.", unsupported + skipped);
+    if (unsupported + skipped) A.notice = fmt(unsupported + skipped == 1 ? L"%d file was skipped. Add WAV, FLAC, MP3, AAC, Opus, Ogg, AIFF, WMA or VRAC files." : L"%d files were skipped. Add WAV, FLAC, MP3, AAC, Opus, Ogg, AIFF, WMA or VRAC files.", unsupported + skipped);
     else if (dup) A.notice = dup == 1 ? L"That file is already in the list." : fmt(L"%d files are already in the list.", dup);
-    else if (v.empty()) A.notice = L"No WAV files were found in that folder.";
+    else if (v.empty()) A.notice = L"No audio files were found in that folder.";
     layout(); refresh();
 }
 static void removeSelected() { for (int i = (int)A.items.size() - 1; i >= 0; i--) if ((ListView_GetItemState(A.list, i, LVIS_SELECTED) & LVIS_SELECTED) && A.items[i]->st != Running) { A.items.erase(A.items.begin() + i); ListView_DeleteItem(A.list, i); } A.notice.clear(); refresh(); }
@@ -241,15 +255,17 @@ static wstring outputFor(const Item& it) {                 // never overwrites a
     auto taken = [&](const wstring& p) { if (!it.out.empty() && !lstrcmpiW(p.c_str(), it.out.c_str())) return false; if (exists(p)) return true; for (auto& o : A.items) if (o.get() != &it && !lstrcmpiW(o->out.c_str(), p.c_str())) return true; return false; };
     wstring p = b + x; for (int n = 2; taken(p); n++) p = b + fmt(L" (%d)", n) + x; return p;
 }
-struct Job { int id; vector<wstring> args; wstring part, out; HANDLE cancel; EngineResult res; };
+struct Job { int id; vector<wstring> args; wstring src, part, out; bool foreign; HANDLE cancel; EngineResult res; };
 static void startNext();
 static void launch(Item& it) {
-    it.out = outputFor(it); it.st = Running; it.frac = 0; A.active++; updateRow(&it); auto* j = new Job{ it.id, {}, it.out + L".part", it.out, A.cancel, {} };
+    it.out = outputFor(it); it.st = Running; it.frac = 0; A.active++; updateRow(&it); auto* j = new Job{ it.id, {}, it.path, it.out + L".part", it.out, it.info.foreign, A.cancel, {} };
     if (it.info.isVrac) j->args = { L"-d" }; else if (A.runS.mode == Lossless) j->args = { L"-l" }; else { static const wchar_t* o[] = { L"-r", L"-b", L"-q" }; j->args = { o[A.runS.mode], num(A.runS.val[A.runS.mode]) }; }
-    j->args.push_back(it.path); j->args.push_back(j->part);
     std::thread([j] {
-        struct C { int id; } c{ j->id };
-        j->res = runEngine(j->args, [](void* p, double f) { PostMessageW(A.h, WmProgress, ((C*)p)->id, (LPARAM)(f * 10000)); }, &c, j->cancel);
+        struct C { int id; double base, span; } c{ j->id, 0, 1 }; auto tell = [](void* p, double f) { auto* q = (C*)p; PostMessageW(A.h, WmProgress, q->id, (LPARAM)((q->base + q->span * f) * 10000)); };
+        wstring wav = j->src, temp; j->res.ok = true;
+        if (j->foreign) { wav = temp = tempFile(); c.span = .1; j->res = runImport(j->src, temp, tell, &c, j->cancel); c = { j->id, .1, .9 }; }
+        if (j->res.ok) { j->args.push_back(wav); j->args.push_back(j->part); j->res = runEngine(j->args, tell, &c, j->cancel); }
+        if (!temp.empty()) DeleteFileW(temp.c_str());
         if (j->res.ok && !MoveFileExW(j->part.c_str(), j->out.c_str(), MOVEFILE_REPLACE_EXISTING)) { j->res.ok = false; j->res.error = L"Could not save the result"; }
         if (!j->res.ok) DeleteFileW(j->part.c_str());
         PostMessageW(A.h, WmDone, j->id, (LPARAM)j); }).detach();
@@ -266,7 +282,7 @@ static void startNext() {
 static void start() {
     if (A.running) { SetEvent(A.cancel); return; }
     if (!A.s.folder.empty() && !exists(A.s.folder)) { A.notice = L"The output folder no longer exists. Choose another one."; refresh(); return; }
-    if (!count(Waiting)) for (auto& i : A.items) { i->st = Waiting; i->res = {}; updateRow(i.get()); }
+    if (!count(Waiting)) for (auto& i : A.items) if (i->info.ok) { i->st = Waiting; i->res = {}; updateRow(i.get()); }
     A.runS = A.s; A.running = true; A.notice.clear(); ResetEvent(A.cancel); saveSettings(); closeListen(); startNext();
 }
 static void listen() { Item* f = focused(); if (!f || f->st != Done) return; if (f->info.isVrac) openListen(A.h, L"", f->path); else openListen(A.h, f->path, f->out); }
@@ -274,14 +290,14 @@ static void taskbar() { if (!A.bar || !A.running) return; double s = 0; for (aut
 
 static void pick(bool folder) {
     IFileOpenDialog* d = 0; if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return; DWORD o; d->GetOptions(&o); vector<wstring> v;
-    if (folder) { d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM); d->SetTitle(L"Save results to"); } else { static const COMDLG_FILTERSPEC f[] = { { L"WAV and VRAC files", L"*.wav;*.wave;*.vrac" }, { L"All files", L"*.*" } }; d->SetFileTypes(2, f); d->SetOptions(o | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM); d->SetTitle(L"Add files"); }
+    if (folder) { d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM); d->SetTitle(L"Save results to"); } else { static const COMDLG_FILTERSPEC f[] = { { L"Audio and VRAC files", L"*.wav;*.wave;*.flac;*.mp3;*.m4a;*.aac;*.mp4;*.opus;*.ogg;*.oga;*.aif;*.aiff;*.aifc;*.wma;*.vrac" }, { L"All files", L"*.*" } }; d->SetFileTypes(2, f); d->SetOptions(o | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM); d->SetTitle(L"Add files"); }
     if (SUCCEEDED(d->Show(A.h))) { IShellItemArray* a = 0; if (SUCCEEDED(d->GetResults(&a))) { DWORD n = 0; a->GetCount(&n); for (DWORD i = 0; i < n; i++) { IShellItem* s; if (SUCCEEDED(a->GetItemAt(i, &s))) { PWSTR p; if (SUCCEEDED(s->GetDisplayName(SIGDN_FILESYSPATH, &p))) { v.push_back(p); CoTaskMemFree(p); } s->Release(); } } a->Release(); } }
     d->Release(); if (v.empty()) return; if (folder) { A.s.folder = v[0]; A.notice.clear(); saveSettings(); refresh(); } else addFiles(v);
 }
 static void menu(POINT p) {
     Item* f = focused(); if (!f) return; if (p.x == -1) { RECT r; ListView_GetItemRect(A.list, indexOf(f), &r, LVIR_LABEL); p = { r.left + 20, r.bottom }; ClientToScreen(A.list, &p); }
     HMENU m = CreatePopupMenu(); UINT d = f->st == Done ? 0 : MF_GRAYED; AppendMenuW(m, d, IdListen, f->info.isVrac ? L"&Listen" : L"&Listen and compare"); AppendMenuW(m, d, IdShow, L"&Show in folder"); AppendMenuW(m, MF_SEPARATOR, 0, 0);
-    AppendMenuW(m, A.running || f->st == Waiting ? MF_GRAYED : 0, IdRetry, L"Run this file &again"); AppendMenuW(m, f->st == Running ? MF_GRAYED : 0, IdRemove, L"&Remove from list\tDel"); TrackPopupMenu(m, TPM_RIGHTBUTTON, p.x, p.y, 0, A.h, 0); DestroyMenu(m);
+    AppendMenuW(m, A.running || f->st == Waiting || !f->info.ok ? MF_GRAYED : 0, IdRetry, L"Run this file &again"); AppendMenuW(m, f->st == Running ? MF_GRAYED : 0, IdRemove, L"&Remove from list\tDel"); TrackPopupMenu(m, TPM_RIGHTBUTTON, p.x, p.y, 0, A.h, 0); DestroyMenu(m);
 }
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -315,6 +331,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CONTEXTMENU: if ((HWND)w == A.list) menu({ GET_X_LPARAM(l), GET_Y_LPARAM(l) }); return 0;
     case WM_DROPFILES: { vector<wstring> v; HDROP d = (HDROP)w; UINT n = DragQueryFileW(d, ~0u, 0, 0); for (UINT i = 0; i < n; i++) { wstring p(DragQueryFileW(d, i, 0, 0) + 1, 0); DragQueryFileW(d, i, &p[0], (UINT)p.size()); p.pop_back(); v.push_back(p); } DragFinish(d); SetForegroundWindow(h); addFiles(v); return 0; }
     case WmProgress: if (Item* i = byId((int)w)) { double f = l / 10000.0; if (i->st == Running && f > i->frac) { i->frac = f; updateRow(i); taskbar(); } } return 0;
+    case WmProbed: { std::unique_ptr<EngineResult> r((EngineResult*)l); if (Item* i = byId((int)w)) { if (r->ok) { uint64_t b = i->info.fileBytes; i->info = r->info; i->info.fileBytes = b; i->st = Waiting; } else { i->st = Failed; i->res = *r; } updateRow(i); if (A.running) startNext(); else refresh(); } return 0; }
     case WmDone: { std::unique_ptr<Job> j((Job*)l); A.active--; if (Item* i = byId((int)w)) { i->res = j->res; bool c = WaitForSingleObject(A.cancel, 0) == WAIT_OBJECT_0; i->st = j->res.ok ? Done : c ? Cancelled : Failed; if (!j->res.ok) i->out.clear(); updateRow(i); } taskbar(); startNext(); return 0; }
     case WM_COMMAND: { int id = LOWORD(w);
         if (id == IdValue) { if (HIWORD(w) == EN_CHANGE && !A.setting && A.s.mode < 3) { wchar_t b[32], *e; GetWindowTextW(A.value, b, 32); for (wchar_t* c = b; *c; c++) if (*c == L',') *c = L'.'; double v = wcstod(b, &e); while (*e == L' ') e++; A.valueOk = e != b && !*e && v >= LO[A.s.mode] && v <= HI[A.s.mode]; if (A.valueOk) { A.s.val[A.s.mode] = v; SendMessageW(A.slider, TBM_SETPOS, TRUE, toSlider(A.s.mode, v)); } A.notice.clear(); refresh(); } if (HIWORD(w) == EN_SETFOCUS || HIWORD(w) == EN_KILLFOCUS) InvalidateRect(h, &A.valueBox, FALSE); return 0; }
@@ -335,6 +352,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     if (n > 1 && !lstrcmpW(a[1], L"--engine")) {           // child process: be the command-line codec
         vector<std::string> s; for (int i = 1; i < n; i++) { std::string b(WideCharToMultiByte(CP_UTF8, 0, a[i], -1, 0, 0, 0, 0), 0); WideCharToMultiByte(CP_UTF8, 0, a[i], -1, &b[0], (int)b.size(), 0, 0); s.push_back(b); }
         vector<char*> v; for (auto& x : s) v.push_back(&x[0]); v.push_back(0); int r = vracMain((int)s.size(), v.data()); fflush(stdout); return r; }
+    if (n > 2 && (!lstrcmpW(a[1], L"--probe") || !lstrcmpW(a[1], L"--import"))) return importMain(n - 1, a + 1);
     gInst = hi; CoInitializeEx(0, COINIT_APARTMENTTHREADED); Gdiplus::GdiplusStartupInput gi; ULONG_PTR tok; Gdiplus::GdiplusStartup(&tok, &gi, 0);
     INITCOMMONCONTROLSEX ic{ sizeof ic, ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES }; InitCommonControlsEx(&ic); themeLoad(); loadSettings();
     WNDCLASSEXW c{}; c.cbSize = sizeof c; c.lpfnWndProc = proc; c.hInstance = hi; c.hCursor = LoadCursor(0, IDC_ARROW); c.lpszClassName = L"VracStudio"; c.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1)); c.hIconSm = (HICON)LoadImageW(hi, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0); RegisterClassExW(&c);

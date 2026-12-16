@@ -6,3 +6,11 @@
 *.sh text eol=lf
 *.pdf binary
 *.png binary
+*.flac binary
+*.mp3 binary
+*.aiff binary
+*.m4a binary
+*.aac binary
+*.opus binary
+*.ogg binary
+*.wma binary

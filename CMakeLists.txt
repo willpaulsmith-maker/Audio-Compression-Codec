@@ -23,8 +23,22 @@ if(WIN32)
   endif()
   add_library(vrac_engine STATIC engine/vrac.c)
   target_compile_definitions(vrac_engine PRIVATE VRAC_NO_MAIN)
-  add_executable(VracStudio WIN32 app/main.cpp app/ui.cpp app/listen.cpp app/app.rc)
-  target_link_libraries(VracStudio PRIVATE vrac_engine comctl32 gdiplus dwmapi uxtheme ole32 uuid shell32 winmm advapi32)
+
+  # third-party decoders, unmodified
+  set(P ${CMAKE_SOURCE_DIR}/third_party)
+  file(GLOB_RECURSE DECODERS ${P}/opus/*.c ${P}/ogg/src/*.c ${P}/opusfile/src/*.c)
+  add_library(decoders STATIC ${DECODERS} ${P}/stb/stb_vorbis.c)
+  target_include_directories(decoders PUBLIC ${P}/opus/include ${P}/ogg/include ${P}/opusfile/include
+                             PRIVATE ${P}/opus ${P}/opus/celt ${P}/opus/silk ${P}/opus/silk/float)
+  target_compile_definitions(decoders PRIVATE OPUS_BUILD USE_ALLOCA PACKAGE_VERSION="1.5.2")
+  if(MSVC)
+    target_compile_options(decoders PRIVATE /W0)
+  else()
+    target_compile_options(decoders PRIVATE -w)
+  endif()
+
+  add_executable(VracStudio WIN32 app/main.cpp app/ui.cpp app/listen.cpp app/import.cpp app/app.rc)
+  target_link_libraries(VracStudio PRIVATE vrac_engine decoders mfuuid comctl32 gdiplus dwmapi uxtheme ole32 uuid shell32 winmm advapi32)
   if(MSVC)
     target_link_options(VracStudio PRIVATE /MANIFEST:NO)                  # app.rc embeds our own
   else()

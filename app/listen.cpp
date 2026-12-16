@@ -47,7 +47,7 @@ struct Player {                                             // both sources are 
 };
 
 static struct Listen {
-    HWND h = 0, owner = 0, play = 0, seek = 0, a = 0, b = 0, x = 0, blind = 0, sayA = 0, sayB = 0; Ui u; Player p; wstring orig, comp, temp, error, prepError; HANDLE cancel = 0; std::thread prep; bool ready = false, pair = false, test = false;
+    HWND h = 0, owner = 0, play = 0, seek = 0, a = 0, b = 0, x = 0, blind = 0, sayA = 0, sayB = 0; Ui u; Player p; wstring orig, comp, temp, origWav, origTemp, error, prepError; HANDLE cancel = 0; std::thread prep; bool ready = false, pair = false, test = false;
     int source = 1, hidden = 0, right = 0, total = 0, prepPct = 0; std::wstring last; RECT name{}, time{}, cardR{}, headR{}, bodyR{}; std::mt19937 rng{ std::random_device{}() };
 } L;
 
@@ -75,7 +75,7 @@ static void paintL(HDC out) {
     if (L.ready) { double r = L.p.src[1]->a.rate; text(dc, u.body, T.dim, L.time, timeText((double)L.p.pos / r) + L" / " + timeText(L.p.src[1]->a.seconds()), DT_SINGLELINE | DT_VCENTER | DT_RIGHT); }
     roundRect(dc, L.cardR, u.px(7), T.card, T.line); wstring h, b;
     if (!L.error.empty()) { h = L"This file cannot be played"; b = L.error; } else if (!L.ready) { h = L"Getting ready"; wchar_t t[64]; swprintf(t, 64, L"Decompressing: %d%%", L.prepPct); b = t; }
-    else if (!L.pair) { h = L"Playing the compressed file"; b = L"To compare with the original, compress a WAV file in the main window, then choose Listen and compare."; }
+    else if (!L.pair) { h = L"Playing the compressed file"; b = L"To compare with the original, compress an audio file in the main window, then choose Listen and compare."; }
     else if (!L.test) { h = L"Can you hear the difference?"; b = L"In a blind test, X is secretly the original or the compressed version. Listen to all three, then say which one X is."; }
     else { wchar_t t[200]; h = L"Which one is X?"; if (!L.total) b = L"Switch between the three buttons as often as you like, then answer. Try at least 10 rounds."; else { swprintf(t, 200, L"%d of %d correct. Someone guessing would do this well %.0f%% of the time.", L.right, L.total, guessChance(L.right, L.total) * 100); b = L.last + t; } }
     text(dc, u.bold, L.error.empty() ? T.text : T.bad, L.headR, h, S); text(dc, u.body, T.dim, L.bodyR, b, DT_WORDBREAK);
@@ -94,12 +94,12 @@ static LRESULT CALLBACK procL(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_HSCROLL: if (L.ready) { int64_t q = (int64_t)(SendMessageW(L.seek, TBM_GETPOS, 0, 0) / 10000.0 * (double)L.p.src[1]->a.frames); if (L.p.playing) L.p.seek = q; L.p.pos = q; InvalidateRect(h, &L.time, FALSE); } return 0;
     case WM_TIMER: if (L.ready && L.p.playing && GetCapture() != L.seek) { SendMessageW(L.seek, TBM_SETPOS, TRUE, (LPARAM)((double)L.p.pos / (double)L.p.src[1]->a.frames * 10000)); InvalidateRect(h, &L.time, FALSE); } return 0;
     case WmPrep: L.prepPct = (int)w; InvalidateRect(h, &L.cardR, FALSE); return 0;
-    case WmReady: { if (L.prep.joinable()) L.prep.join(); L.error = L.prepError; if (L.error.empty()) { for (auto& s : L.p.src) s = std::make_unique<Reader>(); bool ok = L.p.src[1]->open(L.temp) && (!L.pair || L.p.src[0]->open(L.orig)); if (ok && L.pair && L.p.src[0]->a.rate != L.p.src[1]->a.rate) ok = false; if (ok) L.ready = true; else L.error = L"The file could not be opened. It may have been moved or changed."; }
+    case WmReady: { if (L.prep.joinable()) L.prep.join(); L.error = L.prepError; if (L.error.empty()) { for (auto& s : L.p.src) s = std::make_unique<Reader>(); bool ok = L.p.src[1]->open(L.temp) && (!L.pair || L.p.src[0]->open(L.origWav)); if (ok && L.pair && L.p.src[0]->a.rate != L.p.src[1]->a.rate) ok = false; if (ok) L.ready = true; else L.error = L"The file could not be opened. It may have been moved or changed."; }
         sync(); if (L.ready) { choose(1); SetTimer(h, 1, 100, 0); SetFocus(L.play); } return 0; }
     case WmStopped: if (!L.p.playing) { playText(); if (L.p.failed) { L.error = L"Windows could not open a sound output device."; InvalidateRect(h, 0, FALSE); } else if (L.ready && L.p.pos == 0) { SendMessageW(L.seek, TBM_SETPOS, TRUE, 0); InvalidateRect(h, &L.time, FALSE); } } return 0;
     case WM_COMMAND: if (HIWORD(w) == BN_CLICKED) switch (LOWORD(w)) { case IdPlay: toggle(); break; case IdA: choose(0); break; case IdB: choose(1); break; case IdX: choose(2); break; case IdBlind: startTest(); break; case IdSayA: answer(0); break; case IdSayB: answer(1); break; } return 0;
     case WM_CLOSE: EnableWindow(L.owner, TRUE); DestroyWindow(h); return 0;
-    case WM_DESTROY: L.p.stop(); if (L.cancel) SetEvent(L.cancel); if (L.prep.joinable()) L.prep.join(); for (auto& s : L.p.src) s.reset(); if (!L.temp.empty()) DeleteFileW(L.temp.c_str()); if (L.cancel) CloseHandle(L.cancel); L.cancel = 0; L.temp.clear(); L.h = 0; L.u.free(); return 0; }
+    case WM_DESTROY: L.p.stop(); if (L.cancel) SetEvent(L.cancel); if (L.prep.joinable()) L.prep.join(); for (auto& s : L.p.src) s.reset(); for (wstring* t : { &L.temp, &L.origTemp }) if (!t->empty()) { DeleteFileW(t->c_str()); t->clear(); } if (L.cancel) CloseHandle(L.cancel); L.cancel = 0; L.h = 0; L.u.free(); return 0; }
     return DefWindowProcW(h, m, w, l);
 }
 void closeListen() { if (L.h) DestroyWindow(L.h); }
@@ -111,8 +111,11 @@ bool listenKey(MSG* m) {
 void openListen(HWND owner, const wstring& original, const wstring& compressed) {
     closeListen(); static bool reg = false; if (!reg) { WNDCLASSEXW c{}; c.cbSize = sizeof c; c.lpfnWndProc = procL; c.hInstance = gInst; c.hCursor = LoadCursor(0, IDC_ARROW); c.lpszClassName = L"VracListen"; c.hIcon = LoadIconW(gInst, MAKEINTRESOURCEW(1)); RegisterClassExW(&c); reg = true; }
     L.owner = owner; L.orig = original; L.comp = compressed; L.pair = !original.empty(); L.ready = L.test = false; L.error.clear(); L.prepError.clear(); L.prepPct = 0; L.source = 1; L.p.pos = 0; L.p.seek = -1; L.p.want = 1; L.cancel = CreateEventW(0, TRUE, 0, 0);
-    wchar_t dir[MAX_PATH], f[MAX_PATH]; GetTempPathW(MAX_PATH, dir); GetTempFileNameW(dir, L"vra", 0, f); L.temp = f;
+    L.temp = tempFile(); L.origWav = original; if (L.pair && !readInfo(original).ok) L.origWav = L.origTemp = tempFile();
     int d = GetDpiForWindow(owner); RECT r{ 0, 0, MulDiv(560, d, 96), MulDiv(330, d, 96) }; DWORD st = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN; AdjustWindowRectExForDpi(&r, st, FALSE, 0, d); RECT o; GetWindowRect(owner, &o); int W = r.right - r.left, H = r.bottom - r.top;
     HWND h = CreateWindowExW(0, L"VracListen", L"Listen and compare", st, (o.left + o.right - W) / 2, (o.top + o.bottom - H) / 2, W, H, owner, 0, gInst, 0); sync(); ShowWindow(h, SW_SHOW);
-    L.prep = std::thread([h] { EngineResult e = runEngine({ L"-d", L.comp, L.temp }, [](void* c, double f) { PostMessageW((HWND)c, WmPrep, (WPARAM)(f * 100), 0); }, h, L.cancel); if (!e.ok) L.prepError = e.error; PostMessageW(h, WmReady, 0, 0); });
+    L.prep = std::thread([h] {
+        struct C { HWND h; double base, span; } c{ h, 0, 1 }; auto tell = [](void* p, double f) { auto* q = (C*)p; PostMessageW(q->h, WmPrep, (WPARAM)((q->base + q->span * f) * 100), 0); }; EngineResult e; e.ok = true;
+        if (!L.origTemp.empty()) { c.span = .2; e = runImport(L.orig, L.origTemp, tell, &c, L.cancel); c = { h, .2, .8 }; }
+        if (e.ok) e = runEngine({ L"-d", L.comp, L.temp }, tell, &c, L.cancel); if (!e.ok) L.prepError = e.error; PostMessageW(h, WmReady, 0, 0); });
 }

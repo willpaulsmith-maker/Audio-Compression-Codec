@@ -13,6 +13,8 @@ jobs:
           cmake --build out --config Release
       - name: Test
         run: python tests/test_codec.py out/Release/vrac.exe
+      - name: Test other audio formats
+        run: python tests/test_formats.py out/Release/VracStudio.exe
       - uses: actions/upload-artifact@v4
         with:
           name: VRAC-Studio-windows-x64
